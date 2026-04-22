@@ -1,0 +1,86 @@
+task:
+  name: "Demand Forecasting (21-day horizon, MAPE)"
+  description: |
+    You are building a daily demand forecaster. Predict the number of units
+    sold per SKU for the 21 days immediately following the last training
+    timestamp.
+
+    **Files:**
+
+    - `data/train.csv` — historical daily demand. Columns:
+      - `sku` — SKU identifier (string)
+      - `timestamp` — date (YYYY-MM-DD)
+      - `units` — integer units sold that day (ground truth, visible to you)
+    - `data/test.csv` — forecast slots. Columns:
+      - `sku` — SKU identifier
+      - `timestamp` — date (YYYY-MM-DD), covers the 21 days after the last
+        train timestamp for every SKU present in train
+      - **No `units` column.** You must predict it.
+
+    **Contract:**
+
+    Your program (`solution.py`) must define a `run(train_path, test_path)`
+    function that returns a pandas DataFrame with columns
+    `[sku, timestamp, units]`. The returned frame must contain one row for
+    every `(sku, timestamp)` pair in `test.csv`. Predicted `units` must be
+    non-negative numeric (integers preferred, floats allowed).
+
+    **Evaluation:**
+
+    The held-out ground truth for the 21-day horizon is not visible to you.
+    Grading uses **MAPE** (Mean Absolute Percentage Error):
+
+        MAPE = mean(|actual - predicted| / |actual|) * 100
+
+    Rows where actual = 0 are excluded from the MAPE calculation (reported
+    as skipped). **Lower MAPE is better.**
+
+    **Validation protocol (required):**
+
+    Use a **time-based holdout** that mirrors the test setup. Do **not** use
+    a random 80/20 split — it leaks future information and its MAPE will
+    not track the test MAPE.
+
+    - Hold out the **last 21 days** of `train.csv` as your validation
+      window. Train on everything strictly before that window.
+    - For a more robust estimate, use rolling-origin cross-validation:
+      multiple 21-day validation folds stepping backward through history
+      (e.g. folds ending at T-0, T-21, T-42, …), always training only on
+      data earlier than the fold.
+    - Use the validation folds to diagnose error patterns — by SKU,
+      day-of-week, trend vs. seasonality, promo spikes, etc. — before
+      touching the test predictions.
+
+    The test slots are evaluated separately and are the only thing that
+    determines your MAPE score.
+
+  tips: |
+    - Metric is MAPE (lower is better). Direction: minimize.
+    - Baseline (per-SKU 28-day moving average) typically scores around 25-35% MAPE on this data.
+    - Reasonable classical models (seasonal naive, ETS, Prophet) should get into the 15-25% range.
+    - Well-tuned ML models (LightGBM/XGBoost with lag + calendar features) typically reach 10-18%.
+    - The eval timeout is 300s — keep total fit+predict time reasonable. Forecast all SKUs in one call.
+    - Watch for: weekly seasonality, trend, occasional promo spikes, and a mild monthly/yearly cycle.
+    - Validation must be time-based (last 21 days as holdout, or rolling-origin CV with 21-day folds). Random splits are not valid here.
+
+grader:
+  timeout: 300
+  direction: minimize
+  args:
+    program_file: "solution.py"
+    train_file: "data/train.csv"
+    test_file: "data/test.csv"
+
+agents:
+  count: 4
+  runtime: claude_code
+  model: opus
+
+workspace:
+  results_dir: "./results"
+  repo_path: "./demand_forecasting/repo"
+
+run:
+  verbose: false
+  ui: false
+  session: tmux

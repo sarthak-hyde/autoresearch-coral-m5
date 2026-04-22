@@ -1,0 +1,159 @@
+task:
+  name: "M5 Forecasting - Accuracy (28-day horizon, WRMSSE)"
+  description: |
+    You are building a daily demand forecaster for Walmart retail sales
+    using the M5 competition dataset. Predict daily unit sales for the
+    next 28 days for each of 30,490 item-store series.
+
+    **Files in `data/`:**
+
+    - `data/train.parquet` — 1,913 days of historical sales (long format)
+      Columns: `id`, `item_id`, `dept_id`, `cat_id`, `store_id`, `state_id`,
+               `date`, `sales`
+      Scale: 30,490 series × 1,913 days ≈ 58.3M rows.
+    - `data/test.parquet` — forecast slots. Columns: `id`, `date`.
+      28 days × 30,490 series = 853,720 rows. **No `sales` column — predict it.**
+    - `data/calendar.parquet` — daily metadata. Columns include `date`,
+      `wm_yr_wk`, `weekday`, `wday`, `month`, `year`, event flags
+      (`event_name_1`, `event_type_1`, etc.) and SNAP flags
+      (`snap_CA`, `snap_TX`, `snap_WI`).
+    - `data/sell_prices.parquet` — weekly average prices. Columns:
+      `store_id`, `item_id`, `wm_yr_wk`, `sell_price`. Join via `wm_yr_wk`
+      from calendar.
+
+    **Data scale:** 30,490 series across 3 categories (Foods, Hobbies,
+    Household), 7 departments, 10 stores, 3 states (CA, TX, WI). Many
+    series have long zero-sales stretches (intermittent demand).
+
+    **Contract:**
+
+    Your program (`solution.py`) must define:
+
+        def run(train_path, test_path, calendar_path, sell_prices_path) -> pd.DataFrame:
+            ...
+
+    returning a DataFrame with columns `[id, date, sales]`. Must contain
+    one row for every (id, date) pair in `test.parquet` (853,720 rows).
+    Predictions must be non-negative numeric (floats allowed, integers
+    preferred where natural).
+
+    **Evaluation:**
+
+    The held-out ground truth for the 28-day horizon is not visible to
+    you. Grading uses the **official Kaggle M5 WRMSSE at all 12
+    aggregation levels** of the M5 hierarchy:
+
+        Level 1   Total                              (1 series)
+        Level 2   By state_id                        (3 series)
+        Level 3   By store_id                        (10 series)
+        Level 4   By cat_id                          (3 series)
+        Level 5   By dept_id                         (7 series)
+        Level 6   By (state_id × cat_id)             (9 series)
+        Level 7   By (state_id × dept_id)            (21 series)
+        Level 8   By (store_id × cat_id)             (30 series)
+        Level 9   By (store_id × dept_id)            (70 series)
+        Level 10  By item_id                         (3,049 series)
+        Level 11  By (item_id × state_id)            (9,147 series)
+        Level 12  By (item_id × store_id) [bottom]   (30,490 series)
+
+    For each level:
+        RMSSE_i = sqrt( mean_t (y_{i,t} - ŷ_{i,t})² / s_i )
+        WRMSSE_level = Σ_i w_{level,i} * RMSSE_{level,i}
+
+    Final score:
+        WRMSSE = (1/12) * Σ WRMSSE_level           (lower is better)
+
+    Where within each level `w_{level,i}` = share of dollar revenue over
+    the last 28 training days, normalized to sum to 1 per level.
+    `s_{level,i}` = in-sample naive MSE of the aggregated series.
+
+    **You submit bottom-level predictions only** (one row per `id` × `date`,
+    853,720 rows). The grader aggregates your submission at each of the 12
+    levels automatically. Scale denominators and per-level weights are
+    pre-computed and live in the grader's private directory — you do not
+    need to compute them.
+
+    **Validation protocol (required):**
+
+    Use a **time-based holdout** that mirrors the test setup. Do **NOT**
+    use a random split — it leaks future information across series.
+
+    - Hold out the **last 28 days** of `train.parquet` as a validation
+      window (d_1886..d_1913). Train on d_1..d_1885 only.
+    - For a robust estimate, use rolling-origin CV: multiple 28-day
+      validation folds stepping backward through history (e.g. folds
+      ending at T-0, T-28, T-56, T-84), always training strictly on
+      data earlier than the fold.
+    - Compute a local WRMSSE on your validation fold using the same
+      scale/weight formulas described above (or approximate with
+      unweighted RMSSE if simpler — correlation is high).
+
+    **Important — benchmark integrity:**
+
+    Do **not** read, fetch, or reuse any published M5 solutions
+    (Kaggle notebooks, GitHub repos, blog posts, papers) while working
+    on this task. The point is to measure your own modeling capability,
+    not retrieval. Build your approach from first principles using the
+    training data.
+
+  tips: |
+    - Metric is 12-level WRMSSE (lower is better). Direction: minimize.
+    - Seasonal-naive-weekly baseline scores ~1.55 at 12-level WRMSSE.
+      ETS-per-series typically scores ~1.0. Well-tuned LightGBM reaches
+      ~0.55-0.65. Kaggle 1st-place private LB was 0.52038 (different split;
+      we evaluate on the public-LB horizon d_1914..d_1941).
+    - The eval timeout is 1800s (30 min). Forecast all 30,490 series in one
+      call — per-series training loops are usually too slow; prefer global
+      or grouped-global models.
+    - Dominant signals: weekly seasonality, SNAP-day effects (~10-15% uplift
+      in affected states), events (Super Bowl, Easter, Christmas), price
+      changes, trend, intermittent demand (many zero-sales days).
+    - Feature ideas: lag features (7, 28, 365), rolling means, calendar
+      features (wday, month), price momentum (ratio to 4-week mean),
+      days-since-last-sale, event/SNAP flags.
+    - Foundation models (chronos, timesfm) work but are slow at 30k series
+      on CPU — small variants only on this machine (16 GB RAM).
+    - Save per-fold CV results to `.coral/notes/` so other agents can learn
+      from your experiments.
+
+grader:
+  timeout: 1800
+  direction: minimize
+  args:
+    program_file: "solution.py"
+    train_file: "data/train.parquet"
+    test_file: "data/test.parquet"
+    calendar_file: "data/calendar.parquet"
+    sell_prices_file: "data/sell_prices.parquet"
+
+agents:
+  count: 4
+  runtime: claude_code
+  model: opus
+  research: false
+  heartbeat:
+    - name: reflect
+      every: 1
+      global: false
+      trigger: interval
+    - name: analyze
+      every: 1
+      global: false
+      trigger: interval
+    - name: consolidate
+      every: 10
+      global: true
+      trigger: interval
+    - name: pivot
+      every: 2
+      global: false
+      trigger: plateau
+
+workspace:
+  results_dir: "./results"
+  repo_path: "./m5_forecasting/repo"
+
+run:
+  verbose: false
+  ui: false
+  session: tmux

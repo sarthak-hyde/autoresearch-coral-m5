@@ -27,7 +27,7 @@ _ALIASES: dict[str, str] = {
 
 # Default models per runtime (used when user doesn't specify --model)
 _DEFAULT_MODELS: dict[str, str] = {
-    "claude_code": "sonnet",
+    "claude_code": "claude-opus-4-7",
     "codex": "gpt-5.4",
     "kiro": "auto",
     "opencode": "openai/gpt-5",

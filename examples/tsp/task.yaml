@@ -1,0 +1,26 @@
+# examples/tsp/task.yaml
+task:
+  name: tsp
+  description: |
+    Find the shortest round-trip tour through 100 cities. The coordinates
+    are generated via numpy with a fixed seed in `solution.py`. DO NOT MODIFY the seed or CITIES generation!
+
+    solution.py must print 100 integers (0-99) to stdout, one per line,
+    representing the visit order. Each city must appear exactly once.
+
+    The grader computes the total Euclidean round-trip distance
+    and returns -distance as the score (shorter = higher).
+
+grader:
+  type: function
+  module: eval.grader
+
+agents:
+  count: 1
+  runtime: claude_code  # or opencode, codex
+  model: claude-sonnet-4-6
+  max_turns: 200  # before the agent reboots. dont worry Coral keeps running until you stop
+
+workspace:
+  results_dir: "./results"  # relative to your $PWD
+  repo_path: "./examples/tsp/seed"  # relative to your $PWD

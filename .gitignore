@@ -79,3 +79,10 @@ test_claude_code/
 
 # exceptions
 !coral/template/skills/*/scripts/
+
+# Large datasets (fetched from S3 on EC2 — not tracked in git)
+examples/m5_forecasting/seed/data/*.parquet
+examples/m5_forecasting/raw/
+
+# Stray installers
+session-manager-plugin.pkg
