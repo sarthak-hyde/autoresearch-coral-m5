@@ -41,52 +41,13 @@ task:
 
     The held-out ground truth for the 28-day horizon is not visible to
     you. Grading uses the **official Kaggle M5 WRMSSE at all 12
-    aggregation levels** of the M5 hierarchy:
+    aggregation levels** — lower is better. You submit bottom-level
+    predictions only (853,720 rows); the grader aggregates.
 
-        Level 1   Total                              (1 series)
-        Level 2   By state_id                        (3 series)
-        Level 3   By store_id                        (10 series)
-        Level 4   By cat_id                          (3 series)
-        Level 5   By dept_id                         (7 series)
-        Level 6   By (state_id × cat_id)             (9 series)
-        Level 7   By (state_id × dept_id)            (21 series)
-        Level 8   By (store_id × cat_id)             (30 series)
-        Level 9   By (store_id × dept_id)            (70 series)
-        Level 10  By item_id                         (3,049 series)
-        Level 11  By (item_id × state_id)            (9,147 series)
-        Level 12  By (item_id × store_id) [bottom]   (30,490 series)
-
-    For each level:
-        RMSSE_i = sqrt( mean_t (y_{i,t} - ŷ_{i,t})² / s_i )
-        WRMSSE_level = Σ_i w_{level,i} * RMSSE_{level,i}
-
-    Final score:
-        WRMSSE = (1/12) * Σ WRMSSE_level           (lower is better)
-
-    Where within each level `w_{level,i}` = share of dollar revenue over
-    the last 28 training days, normalized to sum to 1 per level.
-    `s_{level,i}` = in-sample naive MSE of the aggregated series.
-
-    **You submit bottom-level predictions only** (one row per `id` × `date`,
-    853,720 rows). The grader aggregates your submission at each of the 12
-    levels automatically. Scale denominators and per-level weights are
-    pre-computed and live in the grader's private directory — you do not
-    need to compute them.
-
-    **Validation protocol (required):**
-
-    Use a **time-based holdout** that mirrors the test setup. Do **NOT**
-    use a random split — it leaks future information across series.
-
-    - Hold out the **last 28 days** of `train.parquet` as a validation
-      window (d_1886..d_1913). Train on d_1..d_1885 only.
-    - For a robust estimate, use rolling-origin CV: multiple 28-day
-      validation folds stepping backward through history (e.g. folds
-      ending at T-0, T-28, T-56, T-84), always training strictly on
-      data earlier than the fold.
-    - Compute a local WRMSSE on your validation fold using the same
-      scale/weight formulas described above (or approximate with
-      unweighted RMSSE if simpler — correlation is high).
+    Before designing a model or validation scheme, read the
+    `wrmsse-scoring` skill (`.opencode/skills/wrmsse-scoring/SKILL.md`) —
+    it has the level list, formulas, weight/scale definitions, the
+    required time-based validation protocol, and common pitfalls.
 
     **Important — benchmark integrity:**
 
@@ -97,24 +58,71 @@ task:
     training data.
 
   tips: |
-    - Metric is 12-level WRMSSE (lower is better). Direction: minimize.
-    - Seasonal-naive-weekly baseline scores ~1.55 at 12-level WRMSSE.
-      ETS-per-series typically scores ~1.0. Well-tuned LightGBM reaches
-      ~0.55-0.65. Kaggle 1st-place private LB was 0.52038 (different split;
-      we evaluate on the public-LB horizon d_1914..d_1941).
-    - The eval timeout is 1800s (30 min). Forecast all 30,490 series in one
-      call — per-series training loops are usually too slow; prefer global
-      or grouped-global models.
-    - Dominant signals: weekly seasonality, SNAP-day effects (~10-15% uplift
-      in affected states), events (Super Bowl, Easter, Christmas), price
-      changes, trend, intermittent demand (many zero-sales days).
-    - Feature ideas: lag features (7, 28, 365), rolling means, calendar
-      features (wday, month), price momentum (ratio to 4-week mean),
-      days-since-last-sale, event/SNAP flags.
-    - Foundation models (chronos, timesfm) work but are slow at 30k series
-      on CPU — small variants only on this machine (16 GB RAM).
-    - Save per-fold CV results to `.coral/notes/` so other agents can learn
-      from your experiments.
+    - Metric is 12-level WRMSSE (lower is better). Direction: minimize. No
+      floor — push as low as you can go.
+    - The seasonal-naive-weekly baseline (seed/solution.py) scores ~1.55.
+      That is your starting point. Figure out what works from the data.
+    - The eval timeout is **1800s (30 min)** — substantial headroom. You
+      no longer need to optimize aggressively for runtime; reach for
+      whatever capacity the problem actually warrants. Per-series training
+      loops are still usually slower than vectorized / one-call training,
+      but the budget is no longer the binding constraint.
+
+    - **Stop tweaking LGBM hyperparameters.** Single-model parameter sweeps
+      on the existing LGBM have plateaued (~0.558 floor). Further tweaks
+      revert as often as they improve. The next gains require *different
+      models* and *different signals*, not finer knobs on the current one.
+
+    - **Try other model families.** Concretely:
+        - **XGBoost** — different histogram binning, regularization, and
+          monotone-constraint behavior than LGBM. Often diverges from LGBM
+          predictions even with similar features → strong ensemble partner.
+        - **CatBoost** — ordered boosting and native categorical handling;
+          may capture event/SNAP/dept interactions LGBM misses.
+        - **Classical statistical baselines per series** — Croston, SBA,
+          TSB, ADIDA, ETS, simple state-space. Run vectorized over time
+          (not per series) to fit the budget. These are weak alone but
+          *diverse* from tree models and shine at L10–L12 (intermittent).
+        - **Simple neural nets** — a small MLP on lag/calendar features,
+          or a per-series shared-embedding model. Optional, but worth a
+          try once a strong tree baseline is locked in.
+
+    - **Build an ensemble across model families.** A weighted blend of
+      LGBM + XGBoost + a classical intermittent method (e.g. TSB or
+      ADIDA per-series) is the most likely path to a new best. Use
+      per-series weighting driven by series properties (zero-fraction,
+      ADI, CV²) rather than a single scalar. See the `ensemble`
+      heartbeat instructions for the protocol.
+
+    - **EDA before features.** Before building any new feature, run a
+      data-analysis pass and write findings to `.coral/notes/`:
+        - Per-level zero-fraction distribution (which levels are
+          intermittent-dominated?).
+        - Event/holiday lift by category and store.
+        - Price-elasticity by department.
+        - Seasonal structure: weekly, monthly, yearly cycles per cat/store.
+        - SNAP-day lift per state.
+      Then derive features that target the patterns the data actually shows
+      (interactions, ratios, differences across the surviving raw signals),
+      not features copied from generic forecasting templates.
+
+    - **Read `.opencode/skills/feature-engineering/SKILL.md` before building features.**
+      Block-based loop (calendar / cyclicity / pricing), keep/drop blocks
+      as a whole using feature importance, then build feature
+      combinations (ratios, products, differences) from the survivors.
+
+    - **Read `.opencode/skills/intermittent-demand-forecasting/SKILL.md` once
+      your per-level breakdown shows L10–L12 lagging L1–L9.** ADI/CV² series
+      classification, vectorized Croston / SBA / TSB / ADIDA, two-stage
+      hurdle models, and per-series blend-weight rules for combining
+      classical components with a global tree model.
+
+    - Do **not** use web search or fetch external solutions for this task.
+      Work from the data and the shared notes only. Benchmark integrity
+      matters more than a one-time score boost.
+
+    - Save EDA findings and per-fold CV results to `.coral/notes/` so
+      other agents can build on your work instead of re-running it.
 
 grader:
   timeout: 1800
@@ -127,17 +135,30 @@ grader:
     sell_prices_file: "data/sell_prices.parquet"
 
 agents:
-  count: 4
-  runtime: claude_code
-  model: opus
+  count: 2
+  runtime: opencode
+  # Open-weights model routed through the LiteLLM gateway (see ./litellm_config.yaml).
+  # The "litellm/" prefix matches the custom provider ID we register in
+  # opencode.json (see coral/workspace/worktree.py — we must NOT use "openai"
+  # as the provider ID, because OpenCode hardcodes the Responses API for it).
+  # The gateway rewrites "gpt-5.4" to Kimi K2 on OpenRouter — change the
+  # backing model in litellm_config.yaml, not here.
+  model: "litellm/gpt-5.4"
+  gateway:
+    enabled: true
+    config: "litellm_config.yaml"  # relative to this task.yaml
+  # Cap transcript bloat: reset to a fresh session every N restarts instead of
+  # replaying the whole history. Lower = cheaper, at the cost of short-term memory.
+  fresh_session_every: 5
+  max_turns: 120
   research: false
   heartbeat:
     - name: reflect
-      every: 1
+      every: 4
       global: false
       trigger: interval
     - name: analyze
-      every: 1
+      every: 4
       global: false
       trigger: interval
     - name: consolidate
@@ -145,9 +166,61 @@ agents:
       global: true
       trigger: interval
     - name: pivot
-      every: 2
+      every: 4
       global: false
       trigger: plateau
+    - name: ensemble
+      every: 5
+      global: false
+      trigger: interval
+      prompt: |
+        ## Heartbeat: Ensemble Check
+
+        You have logged several evals. Before the next single-model tweak,
+        spend this cycle asking whether a **weighted ensemble** of existing
+        high-scoring attempts beats any of them alone.
+
+        ### Why now
+        - A single Tweedie/Poisson LGBM plateaus at L10–L12 around 0.85
+          (the intermittent-demand structural ceiling on M5).
+        - Classical intermittent methods (TSB, ADIDA, Croston) score worse
+          overall but are **competitive at L10–L12** and **diverse** from
+          LGBM — different features, different loss, different failure modes.
+        - The cheapest unexplored gain is blending them, not another
+          feature or hyperparameter.
+
+        Primary reference: `.coral/skills/intermittent-demand-forecasting/SKILL.md`
+        — ADI/CV² classification, vectorized classical methods, and
+        per-series blend-weight rules. Also check
+        `{shared_dir}/notes/_synthesis/trackA-classical-findings.md` if it
+        exists for prior per-level comparisons from this run.
+
+        ### Do this
+        1. Pick **two attempts** with the largest per-level profile
+           difference (one aggregate-strong, one bottom-competitive). Use
+           `coral log -n 10` and `coral show <hash>` to compare L1–L12.
+        2. Reconstruct both predictions in `solution.py` — keep the code
+           modular: produce `y_model_A` and `y_model_B`, then blend.
+        3. Start with a **per-series weight** informed by the failure-mode
+           diagnosis (e.g. `w_B = clip(zero_fraction_last_28d, 0, 0.7)` if
+           model B is the intermittent specialist). Do **not** tune a scalar
+           weight — it overfits to one fold.
+        4. Verify on the validation fold that the blend beats **both**
+           components at a majority of levels (L1–L9 and L10–L12 separately).
+        5. Run `coral eval -m "ensemble: <A> + <B>, w=<rule>"`.
+
+        ### What counts as done
+        - Either the ensemble lands a new best score → update
+          `{shared_dir}/notes/_synthesis/trackA-classical-findings.md` with
+          the measured result, or
+        - The ensemble fails to beat the best component → write a note in
+          `{shared_dir}/notes/experiments/ensemble-<components>-failed.md`
+          explaining which level regressed and why (correlation too high?
+          weight rule wrong? component bug?), so the team doesn't repeat it.
+
+        After this cycle, continue optimizing with a single model only if
+        ensembling has been genuinely exhausted. One failed blend is not
+        exhaustion — try two or three component pairs before going back.
 
 workspace:
   results_dir: "./results"

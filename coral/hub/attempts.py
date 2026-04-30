@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
@@ -60,16 +61,32 @@ def read_attempt(coral_dir: str | Path, commit_hash: str) -> Attempt | None:
 
 
 def increment_eval_count(coral_dir: str | Path) -> int:
-    """Increment the global eval counter at .coral/public/eval_count and return the new value."""
+    """Increment the global eval counter at .coral/public/eval_count and return the new value.
+
+    Uses fcntl.flock for atomicity so concurrent graders (grader.max_concurrent > 1)
+    do not lose increments via lost-update.
+    """
     counter_file = Path(coral_dir) / "public" / "eval_count"
-    count = 0
-    if counter_file.exists():
+    counter_file.parent.mkdir(parents=True, exist_ok=True)
+    # Open r+ when possible; create empty if missing.
+    if not counter_file.exists():
+        counter_file.write_text("0")
+    with open(counter_file, "r+") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
         try:
-            count = int(counter_file.read_text().strip())
-        except ValueError:
-            pass
-    count += 1
-    counter_file.write_text(str(count))
+            raw = f.read().strip()
+            try:
+                count = int(raw) if raw else 0
+            except ValueError:
+                count = 0
+            count += 1
+            f.seek(0)
+            f.truncate()
+            f.write(str(count))
+            f.flush()
+            os.fsync(f.fileno())
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
     return count
 
 

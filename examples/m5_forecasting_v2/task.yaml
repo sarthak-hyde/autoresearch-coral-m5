@@ -1,0 +1,288 @@
+task:
+  name: "M5 Forecasting v2 — 4-track parallel attack (28-day, WRMSSE)"
+  description: |
+    You are building a daily demand forecaster for Walmart retail sales
+    using the M5 competition dataset. Predict daily unit sales for the
+    next 28 days for each of 30,490 item-store series.
+
+    **Files in `data/`:**
+
+    - `data/train.parquet` — 1,913 days of historical sales (long format).
+      Columns: `id`, `item_id`, `dept_id`, `cat_id`, `store_id`, `state_id`,
+               `date`, `sales`. ≈ 58.3M rows.
+    - `data/test.parquet` — forecast slots. Columns: `id`, `date`.
+      28 days × 30,490 series = 853,720 rows. **No `sales` column — predict it.**
+    - `data/calendar.parquet` — daily metadata. `date`, `wm_yr_wk`,
+      `weekday`, `wday`, `month`, `year`, event flags
+      (`event_name_1`, `event_type_1`, etc.) and SNAP flags
+      (`snap_CA`, `snap_TX`, `snap_WI`).
+    - `data/sell_prices.parquet` — weekly avg prices.
+      Columns: `store_id`, `item_id`, `wm_yr_wk`, `sell_price`.
+      Join via `wm_yr_wk` from calendar.
+
+    **Data scale:** 30,490 series across 3 categories (Foods, Hobbies,
+    Household), 7 departments, 10 stores, 3 states (CA, TX, WI). Many
+    series have long zero-sales stretches (intermittent demand).
+
+    **Contract:**
+
+    Your program (`solution.py`) must define:
+
+        def run(train_path, test_path, calendar_path, sell_prices_path) -> pd.DataFrame:
+            ...
+
+    returning a DataFrame with columns `[id, date, sales]`. Must contain
+    one row for every (id, date) pair in `test.parquet` (853,720 rows).
+    Predictions must be non-negative numeric.
+
+    **Evaluation:**
+
+    Held-out 28-day truth is hidden. Grading uses the **official Kaggle
+    M5 WRMSSE at all 12 aggregation levels** — lower is better. You
+    submit bottom-level predictions only (853,720 rows); the grader
+    aggregates.
+
+    Read `.opencode/skills/wrmsse-scoring/SKILL.md` for the level list,
+    formulas, weight/scale definitions, the required time-based
+    validation protocol, and common pitfalls.
+
+    **Important — benchmark integrity:**
+
+    Do **not** read, fetch, or reuse any published M5 solutions
+    (Kaggle notebooks, GitHub repos, blog posts, papers). Build from
+    first principles using the training data.
+
+  tips: |
+    ## Track assignments — find your track and stay in your lane
+
+    This run uses **4 parallel agents, each on a different model family**.
+    Diversity across tracks is the whole point — do **not** drift into
+    another agent's lane unless you have a clear reason. The ensembler
+    (Track 4) needs you to push your own family hard so the blend has
+    something to combine.
+
+    | agent_id | Track | Focus |
+    |----------|-------|-------|
+    | agent-1  | **Track 1: LightGBM + Neural Nets** | LGBM as primary; small MLP / shared-embedding net as a secondary model. |
+    | agent-2  | **Track 2: XGBoost + CatBoost**     | XGBoost and CatBoost only. No LGBM. Different histogram binning, ordered boosting, native categoricals. |
+    | agent-3  | **Track 3: Statistical / classical** | `statsforecast` (AutoARIMA, ETS, Theta, Croston, TSB, ADIDA, IMAPA), `statsmodels` SARIMAX/state-space, optionally Prophet. Vectorized over series. |
+    | agent-4  | **Track 4: Ensemble + meta-learning** | Read other agents' best attempts via `coral show <hash>`, reconstruct predictions in `solution.py`, blend with per-series weights. |
+
+    **Find your row in the table above by matching your own agent ID
+    (stated elsewhere in this CORAL.md) and act on it.** If you ever
+    drift toward another track's models without an explicit reason in
+    your notes, that is a bug — the ensembler needs distinct families
+    to blend.
+
+    ## Shared rules (all tracks)
+
+    - Metric: 12-level WRMSSE, **lower is better**. Seed
+      `solution.py` (seasonal-naive-weekly) scores **~0.870** on this
+      grader (verified pre-launch). That is your starting line, not
+      the ~1.55 quoted in some Kaggle write-ups — the grader splits and
+      weights are pre-computed from the official M5 evaluation set.
+    - Eval timeout is **3600s (60 min)**. Plenty of headroom — do not
+      cut corners on training. Per-series Python loops are still the
+      slowest path; prefer vectorized / one-call training where possible.
+    - All required libraries are pre-installed in the worktree venv
+      (`workspace.setup: uv sync` runs before you boot). You should
+      not see `ModuleNotFoundError` for any of: `lightgbm`, `xgboost`,
+      `catboost`, `statsmodels`, `statsforecast`, `prophet`, `torch`,
+      `mlforecast`, `optuna`, `numba`, `holidays`. If you do, stop and
+      report — do **not** burn an iteration on a `pip install`.
+    - **EDA before features.** First eval cycle on a track: write a
+      data-analysis pass to `.opencode/notes/`. Per-level zero-fraction
+      distribution, event/holiday lift by category, price elasticity by
+      department, weekly/monthly/yearly cycles, SNAP-day lift per state.
+      Then derive features from the patterns the data actually shows.
+    - **Read the relevant skill before starting your track:**
+        - All tracks: `.opencode/skills/wrmsse-scoring/SKILL.md`
+        - Track 1, 2: `.opencode/skills/feature-engineering/SKILL.md`
+        - Track 3: `.opencode/skills/intermittent-demand-forecasting/SKILL.md`
+        - Track 4: both feature-engineering and intermittent-demand-forecasting.
+    - Save EDA findings, per-fold CV results, and per-level breakdowns
+      to `.opencode/notes/` so other tracks (especially Track 4) can
+      use your work.
+    - Do **not** use web search or fetch external M5 solutions. Work
+      from data and shared notes only.
+
+    ## Track 1 — LightGBM + Neural Nets (agent-1)
+
+    - Primary: a strong LightGBM (Tweedie or Poisson objective) with
+      lag features, rolling stats, calendar / event / SNAP / price
+      features. Train **one global model**, not per-series.
+    - Secondary (after a strong LGBM is locked in): a small MLP on the
+      same lag/calendar feature matrix, or a per-series-embedding model
+      in PyTorch (`torch` is preinstalled). Aim for diversity from LGBM,
+      not a higher single-model score.
+    - Watch L10–L12 — that is the intermittent-demand zone where global
+      tree models structurally underperform. Note that Track 3 is
+      designed to cover those levels; do not chase them with LGBM
+      hyperparameters past the point of diminishing returns.
+
+    ## Track 2 — XGBoost + CatBoost (agent-2)
+
+    - Build XGBoost and CatBoost models on the same target / horizon as
+      Track 1 but with **independent feature pipelines**. The point is
+      decorrelated errors, not parameter parity with LGBM.
+    - XGBoost: try Tweedie, Poisson, and pseudo-Huber objectives. Use
+      `tree_method=hist`, monotone constraints on price features if
+      they help on the validation fold.
+    - CatBoost: lean on **ordered boosting** and **native categorical
+      handling**. Pass `dept_id`, `cat_id`, `store_id`, `state_id`,
+      event names directly as `cat_features` — no one-hot encoding.
+      Try interactions via `cat_features` automatic combinations.
+    - Compare per-level WRMSSE against Track 1's best. The valuable
+      contribution is *where* your model wins (which levels), not
+      whether it wins overall.
+
+    ## Track 3 — Statistical / classical (agent-3)
+
+    - Use `statsforecast` for vectorized classical methods. Do **not**
+      loop per-series in Python — `statsforecast` and `mlforecast` run
+      across all 30,490 series at once with numba.
+    - Cover the four families:
+        - **Intermittent**: Croston (CrostonClassic / SBA / TSB),
+          ADIDA, IMAPA. These shine at L10–L12.
+        - **Exponential smoothing**: ETS (additive, multiplicative),
+          AutoETS.
+        - **ARIMA / state-space**: AutoARIMA. Optional: a SARIMAX with
+          weekly seasonality and price/SNAP exogenous regressors via
+          `statsmodels` for hand-picked high-revenue series.
+        - **Decomposition**: Theta, optionally Prophet for series with
+          strong yearly cycles.
+    - Use ADI / CV² classification (see intermittent-demand skill) to
+      route each series to the right method. Save the routing rule to
+      `.opencode/notes/_synthesis/track3-series-routing.md`.
+    - Your goal is a strong, *diverse* baseline at L10–L12 — not to
+      beat Track 1 overall.
+
+    ## Track 4 — Ensemble + meta-learning (agent-4)
+
+    - Wait until at least one other track has logged ≥3 evals before
+      building your first blend. `coral log -n 20 --recent` and
+      `coral show <hash>` to inspect.
+    - Reconstruct each component's predictions inside your `solution.py`
+      (call out to the same training code, or re-run the model). Keep
+      the code modular: `y_a, y_b, y_c = …; y = blend(y_a, y_b, y_c)`.
+    - **Blend with per-series weights**, not a global scalar. Use
+      series properties (zero-fraction over last 28d, ADI, CV², revenue
+      share) to assign weights:
+        - High zero-fraction → upweight Track 3 (intermittent specialists).
+        - High revenue, smooth series → upweight Track 1 / 2.
+        - Stable medium-volume → equal weights, or stack with
+          non-negative least squares on a held-out fold.
+    - Validate the blend beats **all components** at a majority of
+      levels (L1–L9 and L10–L12 separately) before committing.
+    - When you ship a new best, write the recipe to
+      `.opencode/notes/_synthesis/track4-ensemble-recipes.md` so the
+      other tracks know which of their attempts are being used.
+
+grader:
+  timeout: 3600
+  direction: minimize
+  args:
+    program_file: "solution.py"
+    train_file: "data/train.parquet"
+    test_file: "data/test.parquet"
+    calendar_file: "data/calendar.parquet"
+    sell_prices_file: "data/sell_prices.parquet"
+
+agents:
+  count: 4
+  runtime: opencode
+  # Open-weights model (Kimi K2 thinking on OpenRouter) routed through
+  # the LiteLLM gateway. The "litellm/" prefix matches the custom
+  # provider ID we register in opencode.json (see
+  # coral/workspace/worktree.py — must NOT be "openai", because OpenCode
+  # hardcodes the Responses API for that ID). The gateway rewrites
+  # "gpt-5.4" to Kimi K2 — change the backing model in
+  # litellm_config.yaml, not here.
+  model: "litellm/gpt-5.4"
+  gateway:
+    enabled: true
+    config: "litellm_config.yaml"  # relative to this task.yaml
+  fresh_session_every: 5
+  max_turns: 120
+  research: false
+  # Stagger agent boot so 4 simultaneous `uv sync`s don't clobber each other.
+  stagger_seconds: 15
+  heartbeat:
+    - name: reflect
+      every: 4
+      global: false
+      trigger: interval
+    - name: analyze
+      every: 4
+      global: false
+      trigger: interval
+    - name: consolidate
+      every: 10
+      global: true
+      trigger: interval
+    - name: pivot
+      every: 4
+      global: false
+      trigger: plateau
+    - name: ensemble
+      every: 5
+      global: false
+      trigger: interval
+      prompt: |
+        ## Heartbeat: Ensemble Check (Track 4 primary; others informational)
+
+        If you are **agent-4**, this is your main loop — re-evaluate the
+        current best blend against newly-logged attempts from agents 1-3
+        and update if a better mix exists.
+
+        If you are **agent-1, agent-2, or agent-3**, this heartbeat is
+        informational: skim `coral log -n 10` to see what the other
+        tracks are landing, then return to your own track. Do **not**
+        switch model families during a heartbeat — that is the
+        ensembler's job.
+
+        ### Track 4 procedure
+        1. `coral log -n 20` → identify the current top score per track.
+        2. `coral show <hash>` for each track's best to compare per-level
+           profiles (L1–L12).
+        3. Pick 2-3 components with the largest per-level *difference*
+           (one aggregate-strong, one bottom-competitive, optionally
+           one mid-level specialist).
+        4. Reconstruct in `solution.py` as `y_model_<n>`; blend with
+           **per-series weights** driven by series properties (zero
+           fraction, ADI, CV²), not a tuned scalar.
+        5. Verify the blend beats **all components** on a majority of
+           levels in your held-out fold before running `coral eval`.
+        6. `coral eval -m "ensemble: <components>, weights=<rule>"`.
+
+        Reference skills:
+        - `.coral/skills/intermittent-demand-forecasting/SKILL.md`
+        - `.coral/skills/wrmsse-scoring/SKILL.md`
+
+        Notes to read / write:
+        - `{shared_dir}/notes/_synthesis/track3-series-routing.md` (input)
+        - `{shared_dir}/notes/_synthesis/track4-ensemble-recipes.md` (output)
+
+        ### What counts as done
+        - New best score → update `track4-ensemble-recipes.md` with the
+          recipe (components, weight rule, per-level WRMSSE).
+        - Failed blend → write
+          `{shared_dir}/notes/experiments/ensemble-<components>-failed.md`
+          explaining which level regressed and why, so others don't
+          repeat it.
+
+workspace:
+  results_dir: "./results"
+  repo_path: "./m5_forecasting_v2/repo"
+  # Pre-install all deps in each worktree venv before the agent boots
+  # so iterations are not burned on `ModuleNotFoundError` or wheel-
+  # compile time. seed/pyproject.toml pins lightgbm, xgboost, catboost,
+  # statsmodels, statsforecast, prophet, torch, mlforecast, optuna,
+  # numba, holidays — everything the 4 tracks reach for.
+  setup:
+    - "uv sync"
+
+run:
+  verbose: false
+  ui: false
+  session: tmux

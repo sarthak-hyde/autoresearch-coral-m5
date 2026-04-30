@@ -1,0 +1,64 @@
+# LiteLLM gateway config — all traffic routes through OpenRouter.
+#
+# Agents send requests to the local gateway (http://localhost:4000) using the
+# `model_name` values below. The gateway translates them to the OpenRouter
+# model slug in `litellm_params.model` and forwards with OPENROUTER_API_KEY.
+#
+# Required env var:
+#   export OPENROUTER_API_KEY=sk-or-v1-...
+#
+# Browse available slugs: https://openrouter.ai/models?q=kimi
+
+model_list:
+  # OpenCode's built-in opencode.json only registers the name "gpt-5.4" under the
+  # "openai" provider. We alias that name to Kimi K2 on OpenRouter so OpenCode
+  # sees a model it recognizes; the gateway handles the real routing.
+  # IMPORTANT: we treat OpenRouter as a plain OpenAI-compatible endpoint
+  # (model prefix "openai/..." + api_base) rather than LiteLLM's "openrouter/..."
+  # wrapper. This forces routing through /chat/completions, which all OpenRouter
+  # models support — the /responses endpoint (which LiteLLM's openrouter wrapper
+  # sometimes picks) only supports GPT-5 family and rejects Kimi.
+
+  - model_name: gpt-5.4
+    litellm_params:
+      model: openai/moonshotai/kimi-k2-thinking
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+
+  - model_name: openai/kimi-k2.6
+    litellm_params:
+      model: openai/moonshotai/kimi-k2-thinking
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+
+  - model_name: openai/minimax-m2.7
+    litellm_params:
+      model: openai/minimax/minimax-m2
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+
+  - model_name: openai/qwen3-coder
+    litellm_params:
+      model: openai/qwen/qwen3-coder
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+
+  # OpenCode uses "gpt-5-nano" for auxiliary calls (session titles, summaries).
+  # Route it to a cheap, fast model so those calls don't 404.
+  - model_name: gpt-5-nano
+    litellm_params:
+      model: openai/google/gemini-2.5-flash-lite
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+
+  # Same for gpt-5-mini if OpenCode ever asks for it.
+  - model_name: gpt-5-mini
+    litellm_params:
+      model: openai/google/gemini-2.5-flash-lite
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+
+litellm_settings:
+  drop_params: true
+  num_retries: 3
+  request_timeout: 600

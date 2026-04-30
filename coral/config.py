@@ -28,6 +28,7 @@ class GraderConfig:
         default_factory=list
     )  # shell commands run in .coral/private/grader_venv/ before agents start
     timeout: int = 300  # eval timeout in seconds (0 = no limit)
+    max_concurrent: int = 1  # >1 runs N grades in parallel; grader must be concurrency-safe
     args: dict[str, Any] = field(default_factory=dict)
     private: list[str] = field(
         default_factory=list
@@ -43,6 +44,9 @@ class HeartbeatActionConfig:
     every: int = MISSING  # trigger every N evals (interval) or stall threshold (plateau)
     is_global: bool = False  # True = use global eval count, False = per-agent
     trigger: str = "interval"  # "interval" or "plateau"
+    # Optional inline prompt. If empty, falls back to the built-in
+    # DEFAULT_PROMPTS lookup in coral/hub/heartbeat.py.
+    prompt: str = ""
 
 
 @dataclass
@@ -74,6 +78,10 @@ class AgentConfig:
     runtime_options: dict[str, Any] = field(default_factory=dict)
     max_turns: int = 200
     timeout: int = 3600
+    # After this many restarts, start a fresh session instead of --resume.
+    # Prevents unbounded transcript growth from repeated session resumption.
+    # 0 disables the reset (always resume; legacy behavior).
+    fresh_session_every: int = 10
     heartbeat: list[HeartbeatActionConfig] = field(
         default_factory=lambda: [
             HeartbeatActionConfig(name="reflect", every=1),
@@ -208,6 +216,7 @@ def _preprocess(data: dict[str, Any]) -> dict[str, Any]:
                 "every": h["every"],
                 "is_global": h.get("global", False),
                 "trigger": h.get("trigger", "interval"),
+                "prompt": h.get("prompt", ""),
             }
             for h in heartbeat_raw
         ]

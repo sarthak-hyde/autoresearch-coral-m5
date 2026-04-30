@@ -154,10 +154,11 @@ def default_local_actions(config) -> list[dict]:
         is_global = action_cfg.is_global or DEFAULT_GLOBAL.get(action_cfg.name, False)
         if not is_global:
             trigger = getattr(action_cfg, "trigger", None) or DEFAULT_TRIGGER.get(action_cfg.name, "interval")
+            inline = getattr(action_cfg, "prompt", "") or ""
             actions.append({
                 "name": action_cfg.name,
                 "every": action_cfg.every,
-                "prompt": DEFAULT_PROMPTS.get(action_cfg.name, ""),
+                "prompt": inline or DEFAULT_PROMPTS.get(action_cfg.name, ""),
                 "trigger": trigger,
             })
     return actions
@@ -170,10 +171,11 @@ def default_global_actions(config) -> list[dict]:
         is_global = action_cfg.is_global or DEFAULT_GLOBAL.get(action_cfg.name, False)
         if is_global:
             trigger = getattr(action_cfg, "trigger", None) or DEFAULT_TRIGGER.get(action_cfg.name, "interval")
+            inline = getattr(action_cfg, "prompt", "") or ""
             actions.append({
                 "name": action_cfg.name,
                 "every": action_cfg.every,
-                "prompt": DEFAULT_PROMPTS.get(action_cfg.name, ""),
+                "prompt": inline or DEFAULT_PROMPTS.get(action_cfg.name, ""),
                 "trigger": trigger,
             })
     return actions

@@ -405,6 +405,18 @@ class AgentManager:
             # Try to extract session_id from the old log for resumption
             session_id = self.runtime.extract_session_id(old_handle.log_path)
 
+        # Periodically force a fresh session to cap transcript-growth token cost.
+        reset_every = self.config.agents.fresh_session_every
+        if reset_every > 0 and self._restart_counts[agent_id] % reset_every == 0:
+            if session_id:
+                logger.info(
+                    f"Resetting {agent_id} to a fresh session "
+                    f"(restart #{self._restart_counts[agent_id]}, every {reset_every})"
+                )
+            session_id = None
+            prompt = _fresh_session_prompt(prompt, self.runtime.shared_dir_name)
+            prompt_source = "reset"
+
         if session_id:
             logger.info(f"Resuming {agent_id} with session {session_id}")
         else:
@@ -495,6 +507,19 @@ class AgentManager:
                     logger.info(
                         f"Session {session_id} for {agent_id} not found locally "
                         f"(different machine?), starting fresh"
+                    )
+                    session_id = None
+
+            # Force a fresh session on resume if the agent already has more
+            # accumulated restart logs than fresh_session_every. Otherwise the
+            # first resumed turn pays the full cost of the bloated transcript.
+            reset_every = self.config.agents.fresh_session_every
+            if session_id and reset_every > 0:
+                log_count = _count_agent_logs(paths.coral_dir, agent_id)
+                if log_count >= reset_every:
+                    logger.info(
+                        f"Resetting {agent_id} to a fresh session on resume "
+                        f"({log_count} prior restarts >= reset interval {reset_every})"
                     )
                     session_id = None
 
@@ -1074,3 +1099,33 @@ def _log_has_session_error(log_path: Path) -> bool:
         return "No conversation found" in content
     except (OSError, UnicodeDecodeError):
         return False
+
+
+def _count_agent_logs(coral_dir: Path, agent_id: str) -> int:
+    """Count the number of restart log files an agent has accumulated."""
+    log_dir = coral_dir / "public" / "logs"
+    if not log_dir.is_dir():
+        return 0
+    return len(list(log_dir.glob(f"{agent_id}.*.log")))
+
+
+def _fresh_session_prompt(carry: str | None, shared_dir: str) -> str:
+    """Build the kickoff prompt for a periodic fresh-session reset.
+
+    The prior transcript is gone; all durable state lives in `.coral/` and the
+    shared dir (notes/skills). Orient the agent briefly, then hand it whatever
+    feedback prompt the caller was going to deliver (usually the last eval
+    result).
+    """
+    orient = (
+        "Fresh session. Your prior conversation has been cleared to cap context size — "
+        "this is routine, not an error. All durable state is intact:\n"
+        f"- `coral log` / `coral log --recent` for past attempts and the leaderboard\n"
+        f"- `{shared_dir}/notes/` for your experiment notes\n"
+        f"- `{shared_dir}/skills/` for reusable tools\n"
+        "- `coral diff` shows any uncommitted changes in your worktree\n\n"
+        "Skim the recent leaderboard and your latest notes, then continue from where you left off."
+    )
+    if carry:
+        return f"{orient}\n\n---\n\n{carry}"
+    return orient

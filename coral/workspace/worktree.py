@@ -293,10 +293,19 @@ def setup_opencode_settings(
         provider_options: dict[str, str] = {"baseURL": gateway_url}
         if gateway_api_key:
             provider_options["apiKey"] = gateway_api_key
+        # Use @ai-sdk/openai-compatible (not @ai-sdk/openai) so traffic goes
+        # through /chat/completions. The full @ai-sdk/openai client defaults to
+        # the new OpenAI Responses API (/responses), which OpenRouter and most
+        # open-weights providers reject with schema-validation errors.
+        #
+        # IMPORTANT: provider key must NOT be "openai" — OpenCode hardcodes
+        # `provider.responses()` for that ID regardless of the npm package.
+        # Using a custom ID ("litellm") keeps it on the chat-completions path.
+        # Models are therefore referenced as `litellm/<model-name>` in task.yaml.
         settings["provider"] = {
-            "openai": {
-                "npm": "@ai-sdk/openai",
-                "name": "openai",
+            "litellm": {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "LiteLLM Gateway",
                 "options": provider_options,
                 "models": {
                     "gpt-5.4": {
