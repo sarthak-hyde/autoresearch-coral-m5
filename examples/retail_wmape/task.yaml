@@ -1,0 +1,88 @@
+task:
+  name: "Retail Demand Forecasting (21-day horizon, wMAPE)"
+  description: |
+    You are building a daily retail demand forecaster. Predict the number of
+    units sold per SKU for the 21 days immediately following the last training
+    timestamp.
+
+    **Files:**
+
+    - `data/train.csv` — historical daily demand. Columns:
+      - `sku` — SKU identifier (string)
+      - `timestamp` — date (YYYY-MM-DD)
+      - `units` — integer units sold that day (ground truth, visible to you)
+    - `data/test.csv` — forecast slots. Columns:
+      - `sku` — SKU identifier
+      - `timestamp` — date (YYYY-MM-DD), covers the 21 days after the last
+        train timestamp for every SKU present in train
+      - **No `units` column.** You must predict it.
+
+    **Contract:**
+
+    Your program (`solution.py`) must define a `run(train_path, test_path)`
+    function that returns a pandas DataFrame with columns
+    `[sku, timestamp, units]`. The returned frame must contain one row for
+    every `(sku, timestamp)` pair in `test.csv`. Predicted `units` must be
+    non-negative numeric (integers preferred, floats allowed).
+
+    **Evaluation:**
+
+    The held-out ground truth for the 21-day horizon is not visible to you.
+    Grading uses **wMAPE** (weighted Mean Absolute Percentage Error):
+
+        wMAPE = 100 * sum(|actual - predicted|) / sum(|actual|)
+
+    Unlike plain MAPE, wMAPE includes zero-actual rows (they contribute to the
+    numerator only) and weights each SKU by its sales volume. **Lower wMAPE is
+    better.**
+
+    **Validation protocol (required):**
+
+    Use a **time-based holdout** that mirrors the test setup. Do **not** use a
+    random 80/20 split — it leaks future information and its wMAPE will not
+    track the test wMAPE.
+
+    - Hold out the **last 21 days** of `train.csv` as your validation window.
+      Train on everything strictly before that window.
+    - For a more robust estimate, use rolling-origin cross-validation: multiple
+      21-day validation folds stepping backward through history (e.g. folds
+      ending at T-0, T-21, T-42, …), always training only on data earlier than
+      the fold.
+    - Use the validation folds to diagnose error patterns — by SKU,
+      day-of-week, trend vs. seasonality, promo spikes, intermittency — before
+      touching the test predictions.
+
+    The test slots are evaluated separately and are the only thing that
+    determines your wMAPE score.
+
+  tips: |
+    - Metric is wMAPE (lower is better). Direction: minimize.
+    - Baseline (per-SKU 28-day moving average) typically scores around 35-45% wMAPE on this data.
+    - Reasonable classical models (seasonal naive, ETS) should get into the 22-32% range.
+    - Well-tuned ML models (LightGBM/XGBoost with lag + calendar features) typically reach 15-25%.
+    - The eval timeout is 300s — keep total fit+predict time reasonable. Forecast all SKUs in one call.
+    - Watch for: weekly seasonality (weekend uplift), mild trend, annual cycle, occasional promo spikes, and intermittent (sparse) low-volume SKUs.
+    - Because the metric is volume-weighted, errors on high-volume SKUs hurt most — prioritise them.
+    - Validation must be time-based (last 21 days as holdout, or rolling-origin CV with 21-day folds). Random splits are not valid here.
+
+grader:
+  timeout: 300
+  direction: minimize
+  args:
+    program_file: "solution.py"
+    train_file: "data/train.csv"
+    test_file: "data/test.csv"
+
+agents:
+  count: 4
+  runtime: claude_code
+  model: DISABLED-no-model-do-not-run-xyz
+
+workspace:
+  results_dir: "./results"
+  repo_path: "./retail_wmape/repo"
+
+run:
+  verbose: false
+  ui: false
+  session: tmux
